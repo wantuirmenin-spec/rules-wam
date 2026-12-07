@@ -691,6 +691,7 @@ unbound-control -c /var/unbound/unbound.conf reload
 | IPs isentos continuam bloqueados | View `wam_bypass` rejeitada pelo `unbound-checkconf` | Veja `/var/log/wam_checkconf_err.log` e a aba Status (contagem de bypass). |
 | Perdi o acesso à WebGUI por uma rede interna | Origem fora de *Origens Internas Autorizadas* | Acesse pela LAN (anti-lockout) ou pelo console e ajuste o campo. |
 | Regras não aplicaram após salvar | Cache do Unbound retendo registros antigos | Execute `unbound-control flush_zone .` no terminal ou clique em Salvar novamente. |
+| Alerta "O Unbound parou de registrar consultas" no Dashboard (o DNS e o bloqueio continuam funcionando) | O syslogd foi reiniciado depois do Unbound (visto no boot do pfSense); o Unbound roda em chroot e perde o socket do syslog | Desde a 1.6.4 o cron reinicia **só o serviço Unbound** sozinho (uma vez por processo, no máximo uma por hora; o pfSense não reinicia) e registra no system.log. Se o alerta continuar, reinicie o Unbound em **Status > Services** e confira `ps -ax \| grep syslogd`. |
 | Um site legítimo foi bloqueado por engano | Falso positivo no feed de categorias | Adicione o domínio em **Exceções & Personalização > Domínios Liberados (Whitelist)** e salve. |
 
 ---

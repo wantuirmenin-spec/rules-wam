@@ -2,6 +2,15 @@
 
 > **Versão em testes:** a primeira instalação em produção foi em 27/10/2026 (pfSense 2.7.2 CE). A 1.6.1 reúne as correções dela.
 
+## 1.6.4 — reinício automático do Unbound quando o log para
+
+Atualização por cima da 1.6.3, sem opção nova nem mudança de configuração.
+
+Motivo: em Ubá (pfSense 2.7.2), depois de um reboot do firewall em 06/12/2026, o pfSense reiniciou o syslogd 11 segundos depois de subir o Unbound. O Unbound roda em chroot, perde o socket do syslog e continua resolvendo sem gravar nada no `resolver.log`. O Dashboard e o bloqueio automático de apostas ficaram cegos por mais de 24 h, até o serviço ser reiniciado à mão. O mesmo aconteceu em 03/12/2026.
+
+### Correções
+- **Reinício automático do Unbound.** Quando a verificação de saúde do log (cron, a cada 5 min) confirma que o Unbound parou de gravar, o pacote reinicia **só o serviço Unbound** (o DNS fica fora por 2 a 3 segundos e o cache é zerado). O pfSense não é reiniciado. Trava contra laço: uma vez por processo do Unbound e no máximo uma vez por hora. Se o reinício não resolver, o alerta continua nas abas Status e Dashboard e o system.log diz para conferir o syslogd. Cada reinício fica registrado no system.log.
+
 ## 1.6.3 — escapes do filtro por DNS
 
 Atualização por cima da 1.6.2. **Nada muda para quem não ligar as opções novas:** com a configuração da 1.6.2, o `wam_blocklist.conf` e as regras de firewall e NAT gerados são os mesmos (só o cabeçalho muda, com a versão e a data). Os campos novos ausentes no config.xml valem "não".
