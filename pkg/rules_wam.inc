@@ -9,7 +9,7 @@ require_once("config.inc");
 require_once("util.inc");
 require_once("services.inc");
 
-define('RULES_WAM_VERSION', '1.6.3');
+define('RULES_WAM_VERSION', '1.6.4');
 define('WAM_FEEDS_DIR', '/usr/local/share/wam/feeds');
 define('WAM_CONF_FILE', '/var/unbound/wam_blocklist.conf');
 // Include com curinga: se o arquivo sumir (ex.: /var em RAM disk após reboot) o Unbound continua subindo
@@ -25,6 +25,7 @@ define('WAM_AUTOBLOCK_STATE', '/var/db/rules_wam_autoblock.state');
 define('WAM_RESOLVER_LOG', '/var/log/resolver.log');
 // Saúde do log do Unbound: última leitura de total.num.queries e tamanho do resolver.log
 define('WAM_LOGHEALTH_STATE', '/var/db/rules_wam_loghealth.json');
+define('WAM_LOGHEALTH_FIX_GAP', 3600); // intervalo mínimo entre reinícios automáticos do Unbound (s)
 // Tamanho de rotação do resolver.log sugerido/aplicado (o padrão do pfSense, 500 KiB, rotaciona a cada poucos minutos)
 define('WAM_RESOLVER_LOG_MIN', 50 * 1024 * 1024);
 define('WAM_RESOLVER_LOG_SET', 100 * 1024 * 1024);
@@ -2929,7 +2930,7 @@ function rules_wam_log_has_pid_since($pid, $from, $wait) {
  * amostra (no mínimo 60 s antes; o cron chama a cada 5 min). Retorna o último resultado:
  * array('ok' => true|false|null, 'checked_at' => 'Y-m-d H:i:s', 'detail' => texto).
  */
-function rules_wam_log_health_check() {
+function rules_wam_log_health_check($auto_fix = false) {
     $prev = @json_decode((string)@file_get_contents(WAM_LOGHEALTH_STATE), true);
     if (!is_array($prev)) {
         $prev = array();
@@ -2968,7 +2969,23 @@ function rules_wam_log_health_check() {
                 date('H:i:s', (int)$prev['ts']),
                 $stale ? 'sem alteração desde ' . ($log_mtime ? date('H:i:s', $log_mtime) : '-') : 'sem linhas do PID ' . $pid);
             if (($prev['result']['ok'] ?? null) !== false) {
-                log_error("[Rules WAM] O Unbound (PID {$pid}) parou de registrar consultas no resolver.log ({$result['detail']}). Reinicie o servico em Status > Services.");
+                log_error("[Rules WAM] O Unbound (PID {$pid}) parou de registrar consultas no resolver.log ({$result['detail']}).");
+            }
+            // Correção automática (só pelo cron): reinicia o serviço Unbound, nunca o pfSense.
+            // Uma vez por processo e no máximo uma a cada WAM_LOGHEALTH_FIX_GAP segundos, para não entrar em laço.
+            $last_fix = (int)($prev['fix_ts'] ?? 0);
+            if ($auto_fix && (int)($prev['fix_pid'] ?? 0) !== $pid && ($now - $last_fix) >= WAM_LOGHEALTH_FIX_GAP) {
+                $new_pid = rules_wam_restart_unbound_for_log($pid);
+                @file_put_contents(WAM_LOGHEALTH_STATE, json_encode(array(
+                    'ts' => time(), 'pid' => $new_pid, 'queries' => null,
+                    'fix_ts' => $now, 'fix_pid' => $new_pid,
+                    'result' => array('ok' => null, 'checked_at' => date('Y-m-d H:i:s', $now),
+                        'detail' => 'Unbound reiniciado automaticamente em ' . date('H:i:s', $now) . '.')
+                )));
+                return array('ok' => null, 'checked_at' => date('Y-m-d H:i:s', $now), 'detail' => '');
+            }
+            if ($auto_fix && ($prev['result']['ok'] ?? null) !== false) {
+                log_error("[Rules WAM] Reinicio automatico do Unbound ja feito em " . ($last_fix ? date('Y-m-d H:i:s', $last_fix) : '-') . " sem resolver. Reinicie o servico em Status > Services e confira o syslogd.");
             }
         } else {
             $result['ok'] = true;
@@ -2979,9 +2996,37 @@ function rules_wam_log_health_check() {
     }
 
     @file_put_contents(WAM_LOGHEALTH_STATE, json_encode(array(
-        'ts' => $now, 'pid' => $pid, 'queries' => $queries, 'result' => $result
+        'ts' => $now, 'pid' => $pid, 'queries' => $queries, 'result' => $result,
+        'fix_ts' => (int)($prev['fix_ts'] ?? 0), 'fix_pid' => (int)($prev['fix_pid'] ?? 0)
     )));
     return $result;
+}
+
+/**
+ * Reinicia só o serviço Unbound (o DNS fica fora por 2 a 3 segundos e o cache é zerado) quando ele
+ * parou de gravar no resolver.log. Caso visto em produção: no boot o pfSense reinicia o syslogd depois
+ * de subir o Unbound, que roda em chroot e perde o socket do syslog. Retorna o PID novo (0 se não subiu).
+ */
+function rules_wam_restart_unbound_for_log($old_pid) {
+    log_error("[Rules WAM] Reiniciando o servico Unbound (PID {$old_pid}) porque ele parou de gravar no resolver.log. O pfSense nao e reiniciado.");
+    if (file_exists('/usr/local/sbin/pfSsh.php')) {
+        mwexec('/usr/local/sbin/pfSsh.php playback svc restart unbound 2>/dev/null');
+    } elseif (function_exists('services_unbound_configure')) {
+        services_unbound_configure();
+    }
+    $new_pid = 0;
+    for ($i = 0; $i < 10 && $new_pid <= 0; $i++) {
+        sleep(1);
+        $new_pid = rules_wam_unbound_pid();
+    }
+    if ($new_pid <= 0) {
+        log_error("[Rules WAM] O Unbound nao voltou depois do reinicio automatico. Verifique em Status > Services.");
+    } elseif (!rules_wam_log_has_pid_since($new_pid, 0, 5)) {
+        log_error("[Rules WAM] Unbound reiniciado (PID {$new_pid}), mas ainda sem linhas no resolver.log. Confira o syslogd em Status > Services.");
+    } else {
+        log_error("[Rules WAM] Unbound reiniciado (PID {$new_pid}); o resolver.log voltou a receber consultas.");
+    }
+    return $new_pid;
 }
 
 /**
@@ -2996,7 +3041,7 @@ function rules_wam_log_health_alert_html($wam_cfg) {
         return '';
     }
     return '<div class="alert alert-danger"><i class="fa fa-exclamation-triangle"></i> <strong>'
-        . htmlspecialchars(gettext('O Unbound parou de registrar consultas: reinicie o serviço em Status > Services.'))
+        . htmlspecialchars(gettext('O Unbound parou de registrar consultas: o pacote reinicia o serviço sozinho uma vez; se o alerta continuar, reinicie em Status > Services.'))
         . '</strong> ' . htmlspecialchars(gettext('Enquanto isso, o Dashboard e o bloqueio automático de apostas não veem as consultas novas.'))
         . ' <span class="small text-muted">(' . htmlspecialchars(($h['detail'] ?? '') . ' ' . gettext('Verificado em') . ' ' . ($h['checked_at'] ?? '-')) . ')</span></div>';
 }

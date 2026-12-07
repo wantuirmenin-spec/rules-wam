@@ -23,9 +23,10 @@ if ($is_boot) {
     exit(0);
 }
 
-// Saúde do log do Unbound (o alerta aparece nas abas Status e Dashboard)
+// Saúde do log do Unbound (o alerta aparece nas abas Status e Dashboard). Pelo cron, se o log
+// parou, reinicia o serviço Unbound uma vez (nunca o pfSense)
 if ($enabled) {
-    rules_wam_log_health_check();
+    rules_wam_log_health_check(true);
 }
 
 // Bloqueio automático de apostas por marca: domínios novos entram na lista e as regras são reaplicadas
